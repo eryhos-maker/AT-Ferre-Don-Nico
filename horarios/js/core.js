@@ -140,6 +140,7 @@
     PTT: { txt: 'Pago de tiempo por tiempo', corto: 'PTT', bloqueo: true },
     INC: { txt: 'Incapacidad', corto: 'INC', bloqueo: true },
     COM: { txt: 'Comisión', corto: 'COM', bloqueo: true },
+    SAN: { txt: 'Sanción', corto: 'SAN', bloqueo: true },
   };
   const esDescanso = (t) => t === 'D' || t === 'NP';
   const esBloqueo = (t) => !!(TIPOS[t] && TIPOS[t].bloqueo);
@@ -428,6 +429,7 @@
     if (/^VAC/.test(s)) return 'VAC';
     if (/^INC/.test(s)) return 'INC';
     if (/^COM/.test(s)) return 'COM';
+    if (/^SANC/.test(s)) return 'SAN';
     if (/^PTT|TIEMPO POR TIEMPO|^PAGO/.test(s)) return 'PTT';
     if (/^FEST|^NP/.test(s)) return 'FESTIVO';
     return null;
@@ -1342,6 +1344,98 @@
   // Hoja Dias <-> semana
   // =====================================================================
 
+  /*
+   * Lee una semana desde el Excel "visual" que ya usa la tienda: una fila de títulos con los días
+   * (JUEVES … MIÉRCOLES), columnas CLAVE (nómina) y NOMBRE, y en cada celda el horario con la tienda
+   * entre paréntesis ("08:00-19:00 (Jocotitlán)"), DESCANSO, VACACIONES, TxT, INCAPACIDAD, COMISION o SANCION.
+   * aoa = la hoja como arreglo de arreglos (texto). Regresa { semana, avisos } o { error }.
+   */
+  function semanaDesdeVisual(K, aoa) {
+    const avisos = [];
+    const hi = (aoa || []).findIndex((f) => f && f.some((c) => normTexto(c).startsWith('JUEVES')));
+    if (hi < 0) return { error: 'No encontré la fila de títulos con los días (JUEVES … MIÉRCOLES). Revisa que sea el Excel del horario semanal.' };
+    const tit = aoa[hi].map((c) => normTexto(c));
+    const colDia = DIAS.map((d) => tit.findIndex((t) => t.startsWith(normTexto(d.nombre))));
+    if (colDia.some((c) => c < 0)) return { error: 'Faltan columnas de días en el Excel: tienen que estar los siete, de jueves a miércoles.' };
+    const colNom = tit.findIndex((t) => t === 'CLAVE' || t.startsWith('NOMINA') || t === 'CLAVE EMPLEADO');
+    const colNombre = tit.findIndex((t) => t.startsWith('NOMBRE'));
+    if (colNombre < 0) return { error: 'No encontré la columna NOMBRE en el Excel.' };
+    // Fecha del jueves: "JUEVES / 03/12" + el año que diga el título (o el actual).
+    const textoTodo = aoa.slice(0, hi + 1).map((f) => f.join(' ')).join(' ');
+    const anio = Number((textoTodo.match(/20\d\d/) || [])[0]) || new Date().getFullYear();
+    const m = String(aoa[hi][colDia[0]]).match(/(\d{1,2})\s*\/\s*(\d{1,2})/);
+    if (!m) return { error: 'No pude leer la fecha del jueves en el título de la columna (por ejemplo "JUEVES / 03/12").' };
+    const inicio = inicioSemana(fechaISO(anio, +m[2], +m[1]));
+    const fechas = fechasDe(inicio);
+    const filas = [];
+    const vistos = new Set();
+    aoa.slice(hi + 1).forEach((f, k) => {
+      if (!f) return;
+      const nombre = String(f[colNombre] || '').trim();
+      const celdas = colDia.map((c) => String(f[c] == null ? '' : f[c]).trim());
+      if (!nombre || celdas.every((c) => !c)) return; // títulos de grupo o renglones vacíos
+      const nom = colNom >= 0 ? normNomina(f[colNom]) : '';
+      const nomValida = /^\d+$/.test(nom) ? nom : '';
+      const p = (nomValida && K.porId.get(nomValida)) || K.personas.find((x) => normTexto(x.nombre) === normTexto(nombre));
+      if (!p) { avisos.push('Fila ' + (hi + k + 2) + ': ' + nombre + (nomValida ? ' (' + nomValida + ')' : '') + ' no está en la Plantilla; no se cargó. Dale de alta y vuelve a cargar el Excel.'); return; }
+      if (nomValida && p.nomina !== nomValida) avisos.push(p.nombre + ': en el Excel su nómina es ' + nomValida + ' y en la Plantilla ' + (p.nomina || 'está vacía') + '. Actualízala en la Plantilla.');
+      if (vistos.has(p.id)) { avisos.push(p.nombre + ' viene dos veces en el Excel; se usó la primera.'); return; }
+      vistos.add(p.id);
+      celdas.forEach((v, i) => {
+        const fila = { nomina: p.id, fecha: fechas[i], tipo: 'TRABAJA', clave: '', sucursal: p.base, nota: '', origen: 'excel' };
+        const t = normTexto(v);
+        const h = v.match(/(\d{1,2}:\d{2})\s*-\s*(\d{1,2}:\d{2})\s*(?:\(([^)]*)\))?/);
+        const regular = () => { const td = turnoTienda(K, p.tiendaBase, i); return td ? td.ap.texto : ''; };
+        if (!t) { fila.tipo = 'D'; fila.clave = 'D'; fila.sucursal = ''; fila.alerta = 'Celda vacía en el Excel; se tomó como descanso. Revísala.'; }
+        else if (t === 'D' || t.startsWith('DESC')) { fila.tipo = 'D'; fila.clave = 'D'; fila.sucursal = ''; }
+        else if (t === 'NP') { fila.tipo = 'NP'; fila.clave = 'NP'; fila.sucursal = ''; }
+        else if (/^(VAC|TXT|T X T|PTT|TIEMPO|PAGO|INC|COM|SANC)/.test(t) && !h) {
+          fila.tipo = /^VAC/.test(t) ? 'VAC' : /^INC/.test(t) ? 'INC' : /^COM/.test(t) ? 'COM' : /^SANC/.test(t) ? 'SAN' : 'PTT';
+          fila.clave = regular();
+          fila.nota = 'Excel: ' + v + (fila.clave ? '. Va a GIRHA con su horario regular ' + fila.clave : '');
+        } else if (h) {
+          fila.clave = normalizarClave(h[1] + '-' + h[2]).texto;
+          if (h[3]) {
+            const ti = buscarTienda(K, h[3]);
+            fila.sucursal = ti ? ti.nombre : h[3].trim();
+            if (!ti) avisos.push(p.nombre + ' · ' + titulo(DIAS[i].nombre) + ': la tienda "' + h[3].trim() + '" no está en la hoja Tiendas.');
+          }
+        } else {
+          fila.clave = v;
+          avisos.push(p.nombre + ' · ' + titulo(DIAS[i].nombre) + ': no entendí "' + v + '". Corrígelo en el tablero.');
+        }
+        filas.push(fila);
+      });
+      // Horario regular de los días de vacaciones, PTT, sanción…: el que le cierra su jornada entre las
+      // claves que trae esa semana en su tienda y las de su tienda; si ninguna cuadra, la que más usa.
+      const suyas = filas.filter((x) => x.nomina === p.id);
+      const bloq = suyas.filter((x) => esBloqueo(x.tipo));
+      if (bloq.length) {
+        const usadas = suyas.filter((x) => x.tipo === 'TRABAJA' && buscarTienda(K, x.sucursal) === p.tiendaBase && infoClave(K, x.clave)).map((x) => x.clave);
+        const cuenta = {};
+        usadas.forEach((c) => { cuenta[c] = (cuenta[c] || 0) + 1; });
+        const masUsada = Object.keys(cuenta).sort((a, b) => cuenta[b] - cuenta[a])[0];
+        const otras = suyas.reduce((a, x) => a + (x.tipo === 'TRABAJA' ? horasDe(K, x.clave) : 0), 0);
+        const meta = (p.jornada - otras) / bloq.length;
+        bloq.forEach((x) => {
+          const i = fechas.indexOf(x.fecha);
+          const td = turnoTienda(K, p.tiendaBase, i);
+          // Si casi siempre entra después de la apertura, es de cierre: se prueba primero la clave de cierre.
+          const deCierre = td && usadas.filter((c) => normalizarClave(c).ini > td.abre).length > usadas.length / 2;
+          const deTienda = td ? (deCierre ? [td.ci.texto, td.ap.texto] : [td.ap.texto, td.ci.texto]) : [];
+          const cands = [...new Set(usadas.concat(deTienda))]
+            .filter((c) => { const n = normalizarClave(c); return !td || (n.ini >= td.abre && n.fin <= td.cierra); });
+          const cl = cands.find((c) => Math.abs(horasDe(K, c) - meta) < 1e-9) || (cands.includes(masUsada) ? masUsada : cands[0]) || x.clave;
+          if (cl && cl !== x.clave) x.nota = x.nota.replace(/horario regular .*$/, 'horario regular ' + cl);
+          x.clave = cl;
+        });
+      }
+    });
+    K.personas.filter((p) => p.activo && !vistos.has(p.id)).forEach((p) => avisos.push(p.nombre + ' está activo en la Plantilla pero no viene en el Excel.'));
+    if (!filas.length) return { error: 'No encontré a nadie de la Plantilla en el Excel.' };
+    return { semana: { id: inicio, inicio, fechas, filas, pendientes: [], alertas: avisos.map((t) => ({ texto: t, aviso: true })), notas: [], festivos: [], estado: 'borrador' }, avisos };
+  }
+
   function semanaDesdeDias(dias, semanas, id) {
     const inicio = inicioSemana(parseFecha(id));
     const meta = (semanas || []).find((s) => parseFecha(s.id_semana) === inicio) || {};
@@ -1387,6 +1481,6 @@
     fechasDe, indexar, celda, cambiarCelda, novedadesDeSemana, quienAbrio, abreEstaSemana, cuadrarHoras,
     tiendasRelleno, generarSemana, validarSemana, horasSemana, revisarTraslados, holgura,
     personasOrdenadas, filasGirha, filasRolCajas, revisarBloques, mensajesWhatsApp,
-    semanaDesdeDias, diasDesdeSemana, ligarSinNomina, estadoRolCajas,
+    semanaDesdeDias, diasDesdeSemana, ligarSinNomina, estadoRolCajas, semanaDesdeVisual,
   };
 });

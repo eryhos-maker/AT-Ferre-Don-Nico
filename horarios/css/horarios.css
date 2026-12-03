@@ -56,6 +56,7 @@ main { max-width: 1440px; }
 .t-PTT { background: var(--c-ptt); }
 .t-COM { background: var(--c-com); }
 .t-INC { background: var(--c-inc); }
+.t-SAN { background: #e6b8b7; }
 .celda.aviso { box-shadow: inset 0 0 0 3px #e69500; }
 .dif-mas { color: var(--rojo-t); font-weight: 700; }
 .dif-menos { color: #1f3d7a; font-weight: 700; }

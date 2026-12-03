@@ -211,3 +211,47 @@ test('B · Rol de Cajas desde la misma app: el motor de rol-cajas lee la semana 
   const S2 = C.estadoRolCajas(K, s, Object.assign({}, S, { seleccion: ['9001'] }));
   assert.deepEqual(S2.seleccion, ['9001']);
 });
+
+test('cargar la semana desde el Excel visual: tiendas entre paréntesis, descansos, TxT y sanción', () => {
+  const d = ['JUEVES / 03/12', 'VIERNES / 04/12', 'SÁBADO / 05/12', 'DOMINGO / 06/12', 'LUNES / 07/12', 'MARTES / 08/12', 'MIÉRCOLES / 09/12'];
+  const aoa = [['HORARIO SEMANAL · 3 al 9 de diciembre de 2026'], ['CECO', 'CLAVE', 'NOMBRE'].concat(d), ['FERRE MINA']];
+  K.personas.filter((p) => p.activo).forEach((p) => {
+    const fila = [p.ceco, p.nomina, p.nombre];
+    if (p.nomina === '9001') fila.push('DESCANSO', '12:00-21:00', '12:00-21:00', 'TxT', '12:00-21:00', '12:00-21:00', '12:00-21:00');
+    else if (p.nomina === '7012') fila.push('8:00-19:00 (Tepeji)', 'DESCANSO', 'DESCANSO', '08:00-16:00 (San Francisco)', '08:00-19:00 (Berel Centro)', 'SANCION', '08:00-19:00');
+    else fila.push('08:00-17:00', '08:00-17:00', '08:00-17:00', 'DESCANSO', '08:00-17:00', '08:00-17:00', '08:00-17:00');
+    aoa.push(fila);
+  });
+  const r = C.semanaDesdeVisual(K, aoa);
+  assert.equal(r.error, undefined);
+  const s = r.semana;
+  assert.equal(s.inicio, '2026-12-03');
+  assert.equal(s.filas.length, K.personas.filter((p) => p.activo).length * 7);
+  const f = (n, i) => C.celda(s, n, i);
+  assert.equal(f('9001', 0).tipo, 'D');
+  assert.equal(f('9001', 3).tipo, 'PTT');
+  assert.equal(f('9001', 3).clave, '11:00-19:00'); // su horario regular de domingo que le cierra 48 h
+  assert.equal(C.horasSemana(K, s, '9001'), 48);
+  assert.equal(f('7012', 0).clave, '08:00-19:00');
+  assert.equal(C.buscarTienda(K, f('7012', 0).sucursal).nombre, 'Tepeji');
+  assert.equal(C.buscarTienda(K, f('7012', 3).sucursal).nombre, 'Soyaniquilpan (Berel San Francisco)');
+  assert.equal(C.buscarTienda(K, f('7012', 4).sucursal).nombre, 'Jilotepec (Berel Centro)');
+  assert.equal(f('7012', 5).tipo, 'SAN');
+  // GIRHA: la sanción va con horario regular; rol de cajas: D
+  const g = C.filasGirha(K, s).filas.filter((x) => String(x[1]) === '7012');
+  assert.match(g[5][3], /^\d\d:\d\d-\d\d:\d\d$/);
+  assert.deepEqual(r.avisos.filter((a) => /no entendí|no está en la hoja Tiendas/.test(a)), []);
+});
+
+test('el Excel visual avisa lo que no reconoce en vez de inventar', () => {
+  const aoa = [['HORARIO 2026'], ['CLAVE', 'NOMBRE', 'JUEVES / 03/12', 'VIERNES / 04/12', 'SÁBADO / 05/12', 'DOMINGO / 06/12', 'LUNES / 07/12', 'MARTES / 08/12', 'MIÉRCOLES / 09/12'],
+    ['5555', 'PERSONA QUE NO EXISTE', '08:00-17:00', 'D', 'D', 'D', 'D', 'D', 'D'],
+    ['9002', 'VENDEDOR MINA 02', 'xyz', '08:00-17:00 (Tienda Fantasma)', 'D', '08:00-17:00', '08:00-17:00', '08:00-17:00', '08:00-17:00']];
+  const r = C.semanaDesdeVisual(K, aoa);
+  const t = r.avisos.join('\n');
+  assert.match(t, /PERSONA QUE NO EXISTE \(5555\) no está en la Plantilla/);
+  assert.match(t, /no entendí "xyz"/);
+  assert.match(t, /"Tienda Fantasma" no está en la hoja Tiendas/);
+  assert.match(t, /está activo en la Plantilla pero no viene en el Excel/);
+  assert.equal(C.semanaDesdeVisual(K, [['nada']]).error.length > 0, true);
+});

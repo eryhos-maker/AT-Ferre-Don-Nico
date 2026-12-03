@@ -293,7 +293,8 @@
     let h = '<div class="acciones" style="align-items:flex-end">' +
       '<label class="campo">Cualquier día de la semana<input type="date" id="g-fecha" value="' + ini + '"></label>' +
       '<button class="btn" type="button" data-semana="' + C.inicioSemana(hoyISO()) + '">Esta semana</button>' +
-      '<button class="btn" type="button" data-semana="' + C.sumarDias(C.inicioSemana(hoyISO()), 7) + '">La que sigue</button></div>';
+      '<button class="btn" type="button" data-semana="' + C.sumarDias(C.inicioSemana(hoyISO()), 7) + '">La que sigue</button>' +
+      '<label class="btn sec" title="El Excel del horario semanal: días de jueves a miércoles, columnas CLAVE y NOMBRE">📂 Cargar semana desde Excel<input type="file" id="in-visual" accept=".xlsx,.xls" hidden></label></div>';
     h += '<div class="caja-aviso info"><b>' + rangoTxt(ini) + '</b>' + (existente ? ' · ya tiene horario guardado: <span class="estado-semana ' + esc(existente.estado) + '">' + esc(existente.estado) + '</span>' : ' · todavía no tiene horario.') + '</div>';
     h += '<div class="tarjetas">';
     h += '<div class="tarjeta"><h3>Novedades de la semana</h3>' + (nov.bloqueos.length ? '<ul>' + nov.bloqueos.map((b) => '<li><b>' + esc(nom(b.id)) + '</b>: ' + esc(C.TIPOS[b.tipo].txt.toLowerCase()) + ' · ' + b.fechas.map((f) => tit(C.nombreDiaDe(f)).slice(0, 3) + ' ' + C.fechaCorta(f)).join(', ') + (b.sucursal ? ' (' + esc(b.sucursal) + ')' : '') + '</li>').join('') + '</ul>' : '<p>Ninguna vacación, incapacidad, comisión ni PTT.</p>') +
@@ -310,6 +311,30 @@
     h += '<div class="acciones"><button class="btn pri" type="button" id="btn-generar" data-ini="' + ini + '">⚙️ Generar ' + rangoTxt(ini).toLowerCase() + '</button>' +
       (existente ? '<button class="btn" type="button" data-abrir="' + ini + '">📋 Abrir el que ya está guardado</button>' : '') + '</div>';
     cuerpo.innerHTML = h;
+  }
+
+  // Carga una semana ya hecha desde el Excel visual (en lugar de generarla).
+  async function cargarVisual(archivo) {
+    const wb = XLSX.read(new Uint8Array(await archivo.arrayBuffer()), { type: 'array' });
+    const aoa = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: false, defval: '' });
+    const r = C.semanaDesdeVisual(K, aoa);
+    if (r.error) return aviso(r.error, true);
+    const ini = r.semana.id;
+    const existente = C.semanaDesdeDias(LIB.dias, LIB.semanas, ini);
+    if (existente && !confirm('Ya hay un horario guardado para la semana del ' + C.fechaLarga(ini) + ' (' + existente.estado + '). Se reemplaza con el del Excel. ¿Continuar?')) return;
+    SEM = r.semana;
+    SEM.festivos = C.novedadesDeSemana(K, LIB.novedades, ini).festivos.map((f) => f.fecha);
+    SEM.generado_por = usuario();
+    SEM.fecha_generado = ahora();
+    SEM.nota = 'Cargada del Excel ' + archivo.name;
+    UI.semana = SEM.id;
+    UI.seleccion = [];
+    registrar('', '', '', '', 'Cargó la semana desde el Excel ' + archivo.name);
+    revalidar();
+    guardarUI();
+    await guardarSemana();
+    ir('tablero');
+    aviso('Semana cargada del Excel: ' + rangoTxt(ini).toLowerCase() + '.' + (r.avisos.length ? ' Hay ' + r.avisos.length + ' aviso(s) en el panel.' : '') + (V.ok ? '' : ' Revisa lo que salió en rojo.'), true);
   }
 
   async function generar(ini) {
@@ -407,7 +432,7 @@
   function leyenda() {
     return '<p class="leyenda"><span><i class="muestra" style="background:var(--c-desc)"></i><b>D</b> descanso · <b>NP</b> descanso por festivo</span>' +
       '<span><i class="muestra" style="background:var(--c-vac)"></i>Vacaciones</span><span><i class="muestra" style="background:var(--c-ptt)"></i>Pago de tiempo por tiempo</span>' +
-      '<span><i class="muestra" style="background:var(--c-com)"></i>Comisión</span><span><i class="muestra" style="background:var(--c-inc)"></i>Incapacidad</span>' +
+      '<span><i class="muestra" style="background:var(--c-com)"></i>Comisión</span><span><i class="muestra" style="background:var(--c-inc)"></i>Incapacidad</span><span><i class="muestra" style="background:#e6b8b7"></i>Sanción</span>' +
       C.AREAS.map((a) => '<span><i class="muestra" style="background:' + C.COLOR_AREA[C.normTexto(a)] + '"></i>Cubre otra tienda (' + tit(a) + ')</span>').join('') +
       '<span>✋ cambiado a mano</span></p>';
   }
@@ -718,6 +743,11 @@
   document.addEventListener('change', async (e) => {
     const el = e.target;
     if (el.id === 'g-fecha') { UI.pedida = el.value; guardarUI(); return pintar(); }
+    if (el.id === 'in-visual' && el.files[0]) {
+      try { await cargarVisual(el.files[0]); } catch (err) { fallo(err); }
+      el.value = '';
+      return;
+    }
     if (el.id === 'cx-usuario') { D.configurar({ usuario: el.value.trim() }); pintarEstado(); return aviso('Nombre guardado.'); }
     if (el.dataset.sel) {
       const id = el.dataset.sel;
