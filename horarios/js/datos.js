@@ -17,6 +17,8 @@
   // No son secretos: el libro solo lo abre quien tenga permiso en Google Drive.
   const ID_CLIENTE = '643737224406-d3q9dbgkb840e8779vhsj8jk3rkojifr.apps.googleusercontent.com';
   const LIBRO = '1L4VvcAILHoO_kKxmmn6jE3_4aYjjPFN9zSTIWBAA5A0';
+  // Libro de la app de vacaciones (vacaciones-ferre-don-nico.vercel.app): de su hoja Solicitudes se leen las aprobadas.
+  const VACACIONES = '18HXRZW_X2BQnMISRsO3bEqzOxxJ_7gAHGce4tqbUS68';
   let cfg = { modo: 'google', clientId: ID_CLIENTE, libro: LIBRO, usuario: '' };
   let token = null, tokenVence = 0, cliente = null, perfil = null;
 
@@ -183,6 +185,15 @@
       }
       const valores = filas.map((f) => f.map((c) => (c == null ? '' : String(c))));
       await api(cfg.libro + '/values/' + rango(nombre, 'A1') + ':append?valueInputOption=RAW&insertDataOption=INSERT_ROWS', { method: 'POST', body: JSON.stringify({ values: valores }) });
+    },
+
+    // Hoja Solicitudes del libro de vacaciones (null si no hay acceso o se trabaja sin Google).
+    async leerVacaciones() {
+      if (cfg.modo !== 'google') return null;
+      try {
+        const r = await api(VACACIONES + '/values/' + rango('Solicitudes') + '?valueRenderOption=FORMATTED_VALUE');
+        return r.values || [];
+      } catch (e) { return null; }
     },
 
     reemplazarLocal(hojas) { guardarLocal(hojas); },

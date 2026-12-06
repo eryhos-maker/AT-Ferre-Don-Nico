@@ -78,12 +78,31 @@
       HOJAS = await D.leerTodo();
       LIB = objetosDe(HOJAS);
       K = C.prepararLibro(LIB);
+      await sincronizarVacaciones();
       UI.editando = {};
       abrirSemana(UI.semana, true);
     } catch (e) { errorCarga = e.message || String(e); HOJAS = null; LIB = null; K = null; SEM = null; }
     cargando = false;
     pintar();
   }
+  // Copia a Novedades las vacaciones aprobadas en la app de vacaciones (si esta cuenta tiene acceso a ese libro).
+  let estadoVacaciones = '';
+  async function sincronizarVacaciones() {
+    const aoa = await D.leerVacaciones();
+    if (aoa == null) { estadoVacaciones = D.modo === 'google' ? 'No tengo acceso al libro de la app de vacaciones con esta cuenta; se usan las vacaciones que ya copió quien sí tiene acceso.' : ''; return; }
+    const aprobadas = C.vacacionesANovedades(aoa);
+    const r = C.sincronizarVacaciones(LIB.novedades, aprobadas);
+    estadoVacaciones = 'App de vacaciones: ' + aprobadas.length + ' periodo(s) aprobado(s) copiado(s) a Novedades.';
+    if (!r.cambio) return;
+    try {
+      const aoaNov = C.aoaDe('Novedades', r.novedades);
+      await D.escribirHoja('Novedades', aoaNov);
+      HOJAS.Novedades = aoaNov;
+      LIB.novedades = C.objetos(aoaNov);
+      estadoVacaciones += ' Se actualizaron hoy.';
+    } catch (e) { estadoVacaciones = 'No pude copiar las vacaciones a Novedades: ' + (e.message || e); }
+  }
+
   function hayCatalogo() { return K && K.personas.length && K.tiendas.size && K.claves.size; }
 
   function abrirSemana(id, silencioso) {
@@ -327,6 +346,7 @@
     h += '<div class="tarjeta"><h3>Novedades de la semana</h3>' + (nov.bloqueos.length ? '<ul>' + nov.bloqueos.map((b) => '<li><b>' + esc(nom(b.id)) + '</b>: ' + esc(C.TIPOS[b.tipo].txt.toLowerCase()) + ' · ' + b.fechas.map((f) => tit(C.nombreDiaDe(f)).slice(0, 3) + ' ' + C.fechaCorta(f)).join(', ') + (b.sucursal ? ' (' + esc(b.sucursal) + ')' : '') + '</li>').join('') + '</ul>' : '<p>Ninguna vacación, incapacidad, comisión ni PTT.</p>') +
       '<h3>Días festivos</h3>' + (nov.festivos.length ? '<ul>' + nov.festivos.map((f) => '<li>' + tit(C.nombreDiaDe(f.fecha)) + ' ' + C.fechaCorta(f.fecha) + ' · ' + esc(f.nota) + ' (el descanso sale como NP)</li>').join('') + '</ul>' : '<p>Ninguno.</p>') +
       (nov.avisos.length ? '<div class="caja-aviso alerta"><ul>' + nov.avisos.map((a) => '<li>' + esc(a) + '</li>').join('') + '</ul></div>' : '') +
+      (estadoVacaciones ? '<p class="ayuda" style="margin:8px 0 0">🏖️ ' + esc(estadoVacaciones) + '</p>' : '') +
       '<div class="acciones" style="margin-top:8px"><button class="btn chico" type="button" data-ir-hoja="Novedades">✏️ Editar novedades</button></div></div>';
     h += '<div class="tarjeta"><h3>Lo que toma en cuenta</h3><ul>' +
       '<li>Semana anterior: ' + (anterior ? '<b>sí está guardada</b> (' + rangoTxt(anterior.inicio).replace('Jueves ', '') + '). Se usa para la rotación y para repetir horarios.' : '<b>no está guardada</b>. La rotación se toma por número de semana.') + '</li>' +

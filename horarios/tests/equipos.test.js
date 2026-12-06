@@ -88,3 +88,29 @@ test('estado por equipo: cada quien autoriza lo suyo y la semana queda en el má
   const s2 = C.semanaDesdeDias(C.diasDesdeSemana(s), [meta], s.id);
   assert.equal(C.estadoDeEquipo(s2, BEREL), 'cargado');
 });
+
+test('vacaciones de la app de vacaciones: solo aprobadas, fechas seguidas en un rango, se quita lo cancelado', () => {
+  const tit = ['Folio', 'Fecha de solicitud', 'Nómina', 'Nombre', 'Sucursal', 'Fechas pedidas', 'Fechas aprobadas', 'Días aprobados', 'Estatus'];
+  const aoa = [tit,
+    ['VAC-0001', '18/11/2026', '9001', 'X', '', '2026-12-10, 2026-12-11', '2026-12-10, 2026-12-11, 2026-12-14', '3', 'Aprobada'],
+    ['VAC-0002', '18/11/2026', '9002', 'Y', '', '2026-12-12', '', '', 'Pendiente supervisor'],
+    ['VAC-0003', '18/11/2026', '9003', 'Z', '', '2026-12-12', '2026-12-12', '1', 'Rechazada'],
+    ['VAC-0004', '18/11/2026', '9004', 'W', '', '2026-12-13, 2026-12-15', '2026-12-13', '1', 'Aprobada parcial']];
+  const n = C.vacacionesANovedades(aoa);
+  assert.deepEqual(n.map((x) => [x.nomina, x.desde, x.hasta]), [['9001', '2026-12-10', '2026-12-11'], ['9001', '2026-12-14', '2026-12-14'], ['9004', '2026-12-13', '2026-12-13']]);
+  assert.match(n[2].nota, /VAC-0004 \(aprobada en parte\)/);
+  // Se meten a Novedades sin tocar lo capturado a mano (festivos).
+  const hoja = [{ nomina: '', tipo: 'festivo', desde: '2026-12-25', hasta: '', nota: 'Navidad' }];
+  const r1 = C.sincronizarVacaciones(hoja, n);
+  assert.equal(r1.cambio, true);
+  assert.equal(r1.novedades.length, 4);
+  assert.equal(C.sincronizarVacaciones(r1.novedades, n).cambio, false); // sin cambios no se reescribe
+  // Si se cancela una, desaparece.
+  const r2 = C.sincronizarVacaciones(r1.novedades, n.slice(0, 2));
+  assert.equal(r2.cambio, true);
+  assert.equal(r2.novedades.filter((x) => x.nomina === '9004').length, 0);
+  // El generador las usa: Vendedor 01 sale de vacaciones el jueves y viernes.
+  const s = semana(K, { inicio: '2026-12-10', novedades: r1.novedades });
+  assert.equal(C.celda(s, '9001', 0).tipo, 'VAC');
+  assert.equal(C.celda(s, '9001', 1).tipo, 'VAC');
+});

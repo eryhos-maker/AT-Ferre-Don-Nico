@@ -485,6 +485,38 @@
     return null;
   }
 
+  // ---------------------------------------------------------------- app de vacaciones
+  // Las vacaciones aprobadas en la app de vacaciones (hoja "Solicitudes" de su libro) se copian a la hoja
+  // Novedades de este libro, con la nota "App de vacaciones <folio>". Así las ve también quien no tiene
+  // acceso al libro de vacaciones (que guarda los PIN). Solo cuentan las aprobadas, con sus fechas aprobadas.
+  const PREFIJO_VAC = 'App de vacaciones';
+  function vacacionesANovedades(aoa) {
+    const filas = objetos(aoa);
+    const out = [];
+    filas.forEach((r) => {
+      const estatus = normTexto(r.estatus);
+      if (!/^APROBAD/.test(estatus)) return;
+      const nomina = normNomina(r.nomina);
+      const fechas = String(r.fechas_aprobadas || '').split(/[,;\s]+/).map(parseFecha).filter(Boolean).sort();
+      if (!nomina || !fechas.length) return;
+      // Fechas seguidas se juntan en un solo rango.
+      let ini = fechas[0], fin = fechas[0];
+      const cerrar = () => out.push({ nomina, tipo: 'vacaciones', desde: ini, hasta: fin, sucursal: '', nota: PREFIJO_VAC + ' ' + (r.folio || '') + (/PARCIAL/.test(estatus) ? ' (aprobada en parte)' : '') });
+      fechas.slice(1).forEach((f) => { if (f === sumarDias(fin, 1)) fin = f; else { cerrar(); ini = fin = f; } });
+      cerrar();
+    });
+    return out;
+  }
+  // Reemplaza en Novedades lo que vino de la app de vacaciones por lo aprobado hoy (se quita lo cancelado).
+  // Regresa { novedades, cambio }.
+  function sincronizarVacaciones(novedades, aprobadas) {
+    const propias = (novedades || []).filter((n) => !String(n.nota || '').startsWith(PREFIJO_VAC));
+    const antes = (novedades || []).filter((n) => String(n.nota || '').startsWith(PREFIJO_VAC));
+    const firma = (n) => [normNomina(n.nomina), parseFecha(n.desde), parseFecha(n.hasta) || parseFecha(n.desde), String(n.nota || '').trim()].join('|');
+    const a = antes.map(firma).sort().join('\n'), b = aprobadas.map(firma).sort().join('\n');
+    return { novedades: propias.concat(aprobadas), cambio: a !== b };
+  }
+
   // Novedades de la hoja Novedades que caen en la semana.
   function novedadesDeSemana(K, novedades, inicio) {
     const fechas = fechasDe(inicio);
@@ -1013,7 +1045,13 @@
         const tk = (buscarTienda(K, c.sucursal) || {}).clave;
         const t = tk ? turnoTienda(K, tk, i) : null;
         const soloCierre = t && t.dosTurnos && !cubre(tk, i, p.id).cierre;
-        return { opciones: opcionesMismaEntrada(K, c.clave, t, !!soloCierre).concat(c.origen === 'auto' && movible(p, i) ? opcionesRelleno(K, p, i) : []) };
+        // Quien cierra solo también puede usar otra clave del catálogo que termine al cierre
+        // (10:00-21:00, 12:00-21:00…): lo que importa es que siga cerrando y que la entrada esté en el catálogo.
+        const otrosCierres = soloCierre && c.origen !== 'rotacion'
+          ? [...K.claves.values()].filter((x) => x.activa && x.estado === 'TRABAJA' && x.fin >= t.cierra && x.fin <= t.cierra + 60 && x.ini > t.abre && x.texto !== normalizarClave(c.clave).texto)
+            .map((x) => ({ clave: x.texto, horas: x.horas, costo: 1.2 }))
+          : [];
+        return { opciones: opcionesMismaEntrada(K, c.clave, t, !!soloCierre).concat(otrosCierres, c.origen === 'auto' && movible(p, i) ? opcionesRelleno(K, p, i) : []) };
       });
     }
     const cuadra = (p) => cuadrarHoras(diasHoras(p), p.jornada);
@@ -1549,6 +1587,7 @@
     prepararLibro, buscarTienda, turnoTienda, infoClave, horasDe, clavesConEntrada, puedeCubrir, sePuedeQuedar,
     fechasDe, indexar, celda, cambiarCelda, novedadesDeSemana, quienAbrio, abreEstaSemana, cuadrarHoras,
     tiendasRelleno, generarSemana, validarSemana, horasSemana, revisarTraslados, holgura,
+    vacacionesANovedades, sincronizarVacaciones, PREFIJO_VAC,
     EQUIPO_BEREL, EQUIPO_MINA, equipoPorArea, idsEquipo, tiendasEquipo, combinarSemana, estadoDeEquipo, estadoGeneral, ponerEstado,
     personasOrdenadas, filasGirha, filasRolCajas, revisarBloques, mensajesWhatsApp,
     semanaDesdeDias, diasDesdeSemana, ligarSinNomina, estadoRolCajas, semanaDesdeVisual,

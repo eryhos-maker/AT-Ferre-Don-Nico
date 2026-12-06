@@ -165,11 +165,14 @@ test('5 · sin reglas de cobertura no inventa a nadie: deja las tiendas en rojo'
   assert.equal(v.criterios[0].detalles.length, s.pendientes.length);
 });
 
-test('6 · horas: el ajuste respeta la hora de entrada', () => {
+test('6 · horas: el ajuste respeta la hora de entrada (salvo quien cierra, que sigue cerrando)', () => {
   const s = semana(K);
   s.filas.filter((r) => /Clave ajustada de/.test(r.nota)).forEach((r) => {
-    const antes = r.nota.match(/Clave ajustada de (\S+)/)[1];
-    assert.equal(C.normalizarClave(antes).ini, C.normalizarClave(r.clave).ini, r.nomina);
+    const antes = C.normalizarClave(r.nota.match(/Clave ajustada de (\S+)/)[1]), ahora = C.normalizarClave(r.clave);
+    if (antes.ini === ahora.ini) return;
+    // Cambió la entrada: solo se vale si sigue cerrando la tienda y la clave está en el catálogo.
+    const t = C.turnoTienda(K, r.sucursal, s.fechas.indexOf(r.fecha));
+    assert.ok(ahora.fin >= t.cierra && C.infoClave(K, r.clave), r.nomina + ' ' + r.fecha + ' ' + r.clave);
   });
   assert.deepEqual(textos(C.validarSemana(K, s), 7), []);
 });
