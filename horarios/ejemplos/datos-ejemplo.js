@@ -47,6 +47,11 @@
     p('7013', 'COMODIN DOS', 'Comodín 2', 'NSDN F', 'COMODÍN', 'COMODINES', 'Ferre Mina', 48, 2, ''),
     p('7014', 'COMODIN TRES', 'Comodín 3', 'NSDN F', 'COMODÍN', 'COMODINES', 'Ferre Mina', 48, 2, 'sábado'),
   );
+  // Equipos: cada coordinador genera y sube su parte. Berel y Centro de Color van por área; los comodines
+  // son de ese equipo y el coordinador-chofer no (su horario lo hace la gerencia de Ferre Mina).
+  plantilla.forEach((x) => { x.equipo = ''; });
+  plantilla.filter((x) => ['7012', '7013', '7014'].includes(x.nomina)).forEach((x) => { x.equipo = 'Berel y Centro de Color'; });
+  plantilla.find((x) => x.nomina === '7011').equipo = 'Ferre Mina';
 
   // Una fila por tienda y día.
   const tiendas = [];

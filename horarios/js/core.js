@@ -151,12 +151,12 @@
 
   // Hojas del libro de Google Sheets con sus columnas, en orden.
   const HOJAS = {
-    Plantilla: ['nomina', 'nombre', 'ceco', 'puesto', 'area', 'sucursal_base', 'jornada_horas', 'descansos_semana', 'descanso_fijo', 'estatus', 'nombre_corto'],
+    Plantilla: ['nomina', 'nombre', 'ceco', 'puesto', 'area', 'sucursal_base', 'jornada_horas', 'descansos_semana', 'descanso_fijo', 'estatus', 'nombre_corto', 'equipo'],
     Tiendas: ['tienda', 'dia', 'abre', 'cierra', 'clave_apertura', 'clave_cierre'],
     Claves: ['clave', 'descripcion', 'horas_efectivas', 'activa'],
     Reglas: ['tipo', 'sujeto', 'valor', 'nota'],
     Novedades: ['nomina', 'tipo', 'desde', 'hasta', 'sucursal', 'nota'],
-    Semanas: ['id_semana', 'fecha_inicio', 'estado', 'generado_por', 'fecha_generado', 'nota'],
+    Semanas: ['id_semana', 'fecha_inicio', 'estado', 'generado_por', 'fecha_generado', 'nota', 'estados'],
     Dias: ['id_semana', 'nomina', 'fecha', 'clave', 'sucursal', 'nota', 'tipo'],
     Cambios: ['id_semana', 'fecha_hora', 'usuario', 'nomina', 'fecha', 'antes', 'despues', 'nota'],
   };
@@ -260,13 +260,16 @@
       };
       p.id = idDe(p);
       p.areaKey = normTexto(p.area);
+      // Equipo que genera y sube su horario: el de la columna "equipo" o, si va vacía, por área.
+      p.equipo = String(r.equipo || '').trim() || equipoPorArea(p.areaKey);
       if (porId.has(p.id)) { avisos.push('La nómina ' + p.nomina + ' está dos veces en la Plantilla (' + porId.get(p.id).nombre + ' y ' + nombre + '). Corrige una.'); return; }
       personas.push(p);
       porId.set(p.id, p);
     });
     personas.forEach((p) => { p.tiendaBase = buscarTienda({ tiendas }, p.base); });
 
-    const K = { personas, porId, tiendas, claves, parejas: [], puede: new Map(), pernocta: new Map(), rotaciones: [], relleno: [], avisos, tiendaCajas: 'FERRE MINA' };
+    const equipos = [...new Set(personas.filter((p) => p.activo).map((p) => p.equipo))];
+    const K = { personas, porId, tiendas, claves, equipos, parejas: [], puede: new Map(), pernocta: new Map(), rotaciones: [], relleno: [], avisos, tiendaCajas: 'FERRE MINA' };
     const persona = (s) => porId.get(normNomina(s)) || personas.find((p) => normTexto(p.nombre) === normTexto(s));
     (libro.reglas || []).forEach((r, i) => {
       const tipo = normTexto(r.tipo).toLowerCase().replace(/ /g, '_');
@@ -311,6 +314,53 @@
       if (p.activo && p.fijo.size > p.descansos) avisos.push(p.nombre + ' tiene ' + p.fijo.size + ' descansos fijos pero solo le tocan ' + p.descansos + ' a la semana.');
     });
     return K;
+  }
+
+  // ---------------------------------------------------------------- equipos
+  // Cada coordinador genera, mueve y sube a GIRHA solo a su equipo.
+  const EQUIPO_BEREL = 'Berel y Centro de Color', EQUIPO_MINA = 'Ferre Mina';
+  function equipoPorArea(areaKey) { return areaKey === 'RED BEREL' || areaKey === 'CENTRO DE COLOR' ? EQUIPO_BEREL : EQUIPO_MINA; }
+  // Ids del equipo (todos los activos si equipo va vacío o es "Todos").
+  function idsEquipo(K, equipo) {
+    const todos = !equipo || normTexto(equipo) === 'TODOS';
+    return new Set(K.personas.filter((p) => p.activo && (todos || p.equipo === equipo)).map((p) => p.id));
+  }
+  // Tiendas que le tocan al equipo: las tiendas base de su gente fija. No cuentan los comodines ni quien
+  // se pasó a otro equipo con la columna "equipo" (por ejemplo el coordinador que viaja entre tiendas).
+  function tiendasEquipo(K, equipo) {
+    const ids = idsEquipo(K, equipo);
+    const out = new Set();
+    K.personas.forEach((p) => {
+      if (ids.has(p.id) && p.tiendaBase && p.areaKey !== 'COMODINES' && p.equipo === equipoPorArea(p.areaKey)) out.add(p.tiendaBase.clave);
+    });
+    return out;
+  }
+  /*
+   * Junta la semana de este equipo con lo último guardado por los demás.
+   * local: semana que tiene abierta este coordinador. remotas: filas de esa semana en el libro (lo más nuevo).
+   * ids: personas de este equipo (las suyas se toman de local; las de los demás, de remotas).
+   */
+  function combinarSemana(local, remotas, ids) {
+    const propias = local.filas.filter((r) => ids.has(r.nomina));
+    const ajenas = (remotas || []).filter((r) => !ids.has(r.nomina));
+    return propias.concat(ajenas);
+  }
+  // Estado de la semana para un equipo (cada coordinador autoriza su parte) y el de toda la semana.
+  const ORDEN_ESTADO = ['borrador', 'autorizado', 'cargado'];
+  function estadoDeEquipo(semana, equipo) {
+    if (!equipo || normTexto(equipo) === 'TODOS') return semana.estado || 'borrador';
+    return (semana.estados && semana.estados[equipo]) || semana.estado || 'borrador';
+  }
+  // La semana completa queda en el estado más atrasado de sus equipos.
+  function estadoGeneral(K, semana) {
+    const es = K.equipos.map((e) => estadoDeEquipo(semana, e));
+    return ORDEN_ESTADO[Math.min(...es.map((e) => Math.max(0, ORDEN_ESTADO.indexOf(e))))] || 'borrador';
+  }
+  function ponerEstado(K, semana, equipo, estado) {
+    semana.estados = Object.assign({}, semana.estados || {});
+    const eqs = !equipo || normTexto(equipo) === 'TODOS' ? K.equipos : [equipo];
+    eqs.forEach((e) => { semana.estados[e] = estado; });
+    semana.estado = estadoGeneral(K, semana);
   }
 
   function buscarTienda(K, nombre) {
@@ -535,6 +585,17 @@
     const ant = indexar(op.anterior);
     const grid = {};
     activos.forEach((p) => { grid[p.id] = Array(7).fill(null); });
+    // op.fijas: filas ya guardadas de quien no es de este equipo (las hace el otro coordinador).
+    // Se respetan tal cual: no se mueven, no cubren huecos y sus horas no se ajustan.
+    const congelados = new Set();
+    const porFija = {};
+    (op.fijas || []).forEach((r) => { if (grid[r.nomina] && fechas.includes(r.fecha)) (porFija[r.nomina] = porFija[r.nomina] || []).push(r); });
+    Object.keys(porFija).forEach((id) => {
+      const rs = porFija[id];
+      if (new Set(rs.map((r) => r.fecha)).size !== 7) return; // incompletas: se generan
+      rs.forEach((r) => { grid[id][fechas.indexOf(r.fecha)] = { tipo: r.tipo, clave: r.clave, sucursal: r.sucursal || '', nota: r.nota || '', origen: 'fijo', rol: '' }; });
+      congelados.add(id);
+    });
     const alertas = nov.avisos.map((t) => ({ texto: t }));
     const pendientes = [];
     const notas = [];
@@ -621,6 +682,7 @@
     nov.bloqueos.forEach((b) => {
       const p = K.porId.get(b.id);
       if (!grid[b.id]) { alertas.push({ id: b.id, texto: p.nombre + ' está dado de baja; su novedad no se aplicó.' }); return; }
+      if (congelados.has(b.id)) return;
       b.fechas.forEach((f) => {
         const i = fechas.indexOf(f);
         grid[b.id][i] = { tipo: b.tipo, clave: claveDefecto(p, i), sucursal: b.tipo === 'COM' && b.sucursal ? b.sucursal : p.base, nota: b.nota || TIPOS[b.tipo].txt, origen: 'novedad' };
@@ -628,7 +690,7 @@
     });
 
     // 2 y 3 · Festivos y descansos fijos (el descanso en día festivo sale como NP)
-    activos.forEach((p) => p.fijo.forEach((cod) => {
+    activos.filter((p) => !congelados.has(p.id)).forEach((p) => p.fijo.forEach((cod) => {
       const i = idxDia(cod);
       const prev = grid[p.id][i];
       grid[p.id][i] = descanso(i, 'Descanso fijo' + (prev ? ' (dentro de ' + TIPOS[prev.tipo].txt.toLowerCase() + ')' : ''));
@@ -713,7 +775,7 @@
       if (propuestos.length) alertas.push({ id: p.id, aviso: true, texto: p.nombre + ': su ' + TIPOS[grid[p.id][propuestos[0]].tipo === 'NP' ? 'NP' : 'D'].txt.toLowerCase() + ' quedó el ' + propuestos.map((i) => titulo(DIAS[i].nombre).toLowerCase()).join(' y ') + ' dentro de su novedad. Confírmalo.' });
       if (falta > 0) alertas.push({ id: p.id, texto: p.nombre + ': no le queda día libre para ' + (falta === 1 ? 'su descanso' : falta + ' descansos') + '. Revisa el periodo de su novedad y marca a mano qué día descansa.' });
     }
-    activos.forEach(descansosEnBloqueo);
+    activos.filter((p) => !congelados.has(p.id)).forEach(descansosEnBloqueo);
 
     const hechos = new Set();
     const choferes = new Set(K.parejas.map((pr) => pr.chofer).filter(Boolean));
@@ -947,7 +1009,7 @@
         if (esDescanso(c.tipo)) return null;
         // Días de novedad: llevan su horario regular, que se elige (misma entrada) para cerrar su jornada.
         if (esBloqueo(c.tipo) && c.origen === 'novedad') return { opciones: opcionesMismaEntrada(K, c.clave, turnoTienda(K, p.tiendaBase, i), false) };
-        if (c.tipo !== 'TRABAJA' || c.origen === 'manual') return { fija: true, horas: horasDe(K, c.clave) };
+        if (c.tipo !== 'TRABAJA' || c.origen === 'manual' || c.origen === 'fijo') return { fija: true, horas: horasDe(K, c.clave) };
         const tk = (buscarTienda(K, c.sucursal) || {}).clave;
         const t = tk ? turnoTienda(K, tk, i) : null;
         const soloCierre = t && t.dosTurnos && !cubre(tk, i, p.id).cierre;
@@ -984,8 +1046,9 @@
       }
       return false;
     }
-    activos.forEach((p) => { if (!cuadra(p).ok) repararCoberturas(p); });
-    activos.forEach((p) => {
+    const libresDeAjuste = activos.filter((p) => !congelados.has(p.id));
+    libresDeAjuste.forEach((p) => { if (!cuadra(p).ok) repararCoberturas(p); });
+    libresDeAjuste.forEach((p) => {
       const r = cuadra(p);
       const total = DIAS.reduce((a, _, i) => a + (esDescanso(grid[p.id][i].tipo) ? 0 : horasDe(K, grid[p.id][i].clave)), 0);
       if (r.ok) {
@@ -1041,19 +1104,24 @@
     return idx.reduce((a, r) => a + (r && !esDescanso(r.tipo) ? horasDe(K, r.clave) : 0), 0);
   }
 
-  function validarSemana(K, semana) {
+  // op.equipo: revisa solo a la gente y las tiendas de ese equipo (las filas de los demás sí cuentan para cubrir).
+  function validarSemana(K, semana, op) {
     const det = {};
     CRITERIOS.forEach((c) => { det[c.n] = []; });
     const nom = (id) => (K.porId.get(id) ? K.porId.get(id).nombre : id);
     const diaTxt = (i) => titulo(DIAS[i].nombre) + ' ' + fechaCorta(semana.fechas[i]);
-    const activos = K.personas.filter((p) => p.activo);
+    const equipo = op && op.equipo && normTexto(op.equipo) !== 'TODOS' ? op.equipo : null;
+    const ids = idsEquipo(K, equipo);
+    const tiendasEq = equipo ? tiendasEquipo(K, equipo) : null;
+    const activos = K.personas.filter((p) => p.activo && ids.has(p.id));
     const pos = new Map(semana.fechas.map((f, i) => [f, i]));
     const porPersona = {};
-    semana.filas.forEach((r) => { (porPersona[r.nomina] = porPersona[r.nomina] || []).push(r); });
+    semana.filas.forEach((r) => { if (!equipo || ids.has(r.nomina) || !K.porId.has(r.nomina)) (porPersona[r.nomina] = porPersona[r.nomina] || []).push(r); });
     const idx = indexar(semana);
 
     // 1 y 2 · Aperturas y cierres
     K.tiendas.forEach((t, tk) => DIAS.forEach((_, i) => {
+      if (tiendasEq && !tiendasEq.has(tk)) return;
       const td = t.dias[DIAS[i].cod];
       if (!td) return;
       const cs = semana.filas.filter((r) => r.fecha === semana.fechas[i] && r.tipo === 'TRABAJA' && (buscarTienda(K, r.sucursal) || {}).clave === tk)
@@ -1084,7 +1152,7 @@
     const dYnp = { D: infoClave(K, 'D'), NP: infoClave(K, 'NP') };
     semana.filas.forEach((r) => {
       const i = pos.get(r.fecha);
-      if (i == null) return;
+      if (i == null || (equipo && !ids.has(r.nomina))) return;
       const quien = nom(r.nomina) + ' · ' + diaTxt(i);
       if (esDescanso(r.tipo)) {
         if (!dYnp[r.tipo]) det[5].push({ id: r.nomina, i, texto: quien + ': la clave "' + r.tipo + '" no está en la hoja Claves. Agrégala.' });
@@ -1132,7 +1200,7 @@
       criterios,
       ok: criterios.every((c) => c.estado === 'ok'),
       resumen,
-      traslados: revisarTraslados(K, semana),
+      traslados: revisarTraslados(K, semana).filter((t) => !equipo || ids.has(t.id)),
       sinNomina: activos.filter((p) => !p.nomina).map((p) => ({ id: p.id, nombre: p.nombre })),
       holgura: holgura(K, semana),
     };
@@ -1450,6 +1518,7 @@
     return {
       id: inicio, inicio, fechas: fechasDe(inicio), filas, pendientes: [], alertas: [], notas: [], festivos: [],
       estado: meta.estado || 'borrador', generado_por: meta.generado_por || '', fecha_generado: meta.fecha_generado || '', nota: meta.nota || '',
+      estados: (() => { try { return JSON.parse(meta.estados || '{}') || {}; } catch (e) { return {}; } })(),
     };
   }
 
@@ -1480,6 +1549,7 @@
     prepararLibro, buscarTienda, turnoTienda, infoClave, horasDe, clavesConEntrada, puedeCubrir, sePuedeQuedar,
     fechasDe, indexar, celda, cambiarCelda, novedadesDeSemana, quienAbrio, abreEstaSemana, cuadrarHoras,
     tiendasRelleno, generarSemana, validarSemana, horasSemana, revisarTraslados, holgura,
+    EQUIPO_BEREL, EQUIPO_MINA, equipoPorArea, idsEquipo, tiendasEquipo, combinarSemana, estadoDeEquipo, estadoGeneral, ponerEstado,
     personasOrdenadas, filasGirha, filasRolCajas, revisarBloques, mensajesWhatsApp,
     semanaDesdeDias, diasDesdeSemana, ligarSinNomina, estadoRolCajas, semanaDesdeVisual,
   };

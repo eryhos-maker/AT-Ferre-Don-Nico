@@ -69,6 +69,28 @@ Cada persona hace este paso una vez en su computadora o celular (la app recuerda
 
 ---
 
+## Equipos: cada coordinador hace su parte
+
+El horario se divide en dos equipos, según la columna **equipo** de la Plantilla (si va vacía, se toma por área):
+
+| Equipo | Quién lo hace | Gente |
+|---|---|---|
+| **Berel y Centro de Color** | Gabriel Salas | Encargados de Berel, Centro de Color y los comodines |
+| **Ferre Mina** | Gerencia | Ferre Mina y el horario del propio Gabriel |
+
+En las pestañas *Generar*, *Tablero*, *Validación* y *Exportar* aparece **"Equipo con el que trabajas"**. Cada quien elige el suyo una vez (la app lo recuerda en esa computadora):
+
+- **Generar**: la app planea toda la semana para que las coberturas cuadren, pero **solo guarda a tu equipo**. Lo que el otro equipo ya guardó se respeta tal cual.
+- **Tablero y Validación**: solo ves y mueves a tu gente y tus tiendas. Cada equipo **autoriza su parte**; la semana completa queda autorizada cuando los dos lo hacen.
+- **Exportar**: la carga masiva de GIRHA trae **solo a tu equipo** (`girha_<semana>_<equipo>.xlsx`) para que cada quien suba la suya. Rol de Cajas aparece en el equipo de Ferre Mina.
+- **Guardar**: antes de guardar, la app lee lo último del libro y solo reemplaza las filas de tu equipo, así no se borra lo que hizo el otro.
+
+**Orden recomendado:** primero genera Gabriel (Berel y Centro de Color) y después Ferre Mina. Así el horario de Gabriel, que hace la gerencia, cubre lo que haya quedado (por ejemplo Zinacantepec, que solo él cubre).
+
+Para cambiar a alguien de equipo, cambia su columna **equipo** en la Plantilla.
+
+---
+
 ## Dar de alta a alguien nuevo
 
 1. **Catálogos → Plantilla → ➕ Alta de personal**.

@@ -32,13 +32,13 @@
   let SEM = null; // semana abierta
   let V = null; // validación de SEM
   let cargando = false, errorCarga = '';
-  const UI = { tab: 'catalogos', hoja: 'Plantilla', semana: null, pedida: null, seleccion: [], hist: null, editando: {} };
+  const UI = { tab: 'catalogos', hoja: 'Plantilla', semana: null, pedida: null, seleccion: [], hist: null, editando: {}, equipo: 'Todos' };
   let cambiosPorSubir = [];
   let temporizador = null, guardando = false, sinGuardar = false;
 
   try { Object.assign(UI, JSON.parse(localStorage.getItem(CLAVE_UI) || '{}'), { editando: {} }); } catch (e) { /* nada */ }
   function guardarUI() {
-    try { localStorage.setItem(CLAVE_UI, JSON.stringify({ tab: UI.tab, hoja: UI.hoja, semana: UI.semana, pedida: UI.pedida, seleccion: UI.seleccion, hist: UI.hist })); } catch (e) { /* nada */ }
+    try { localStorage.setItem(CLAVE_UI, JSON.stringify({ tab: UI.tab, hoja: UI.hoja, semana: UI.semana, pedida: UI.pedida, seleccion: UI.seleccion, hist: UI.hist, equipo: UI.equipo })); } catch (e) { /* nada */ }
   }
 
   function aviso(txt, largo) {
@@ -98,7 +98,18 @@
     } else if (!silencioso) aviso('No hay horario guardado para esa semana. Genéralo en "2 · Generar semana".');
     revalidar();
   }
-  function revalidar() { V = SEM && K ? C.validarSemana(K, SEM) : null; }
+  // Equipo con el que se está trabajando en esta computadora (cada coordinador elige el suyo).
+  const eqActual = () => (K && K.equipos.includes(UI.equipo) ? UI.equipo : 'Todos');
+  const porEquipo = () => eqActual() !== 'Todos';
+  const idsAct = () => C.idsEquipo(K, eqActual());
+  const estadoAct = () => (SEM ? C.estadoDeEquipo(SEM, eqActual()) : 'borrador');
+  const nombreEquipo = () => (porEquipo() ? 'equipo ' + eqActual() : 'todos los equipos');
+  function selectorEquipo() {
+    if (!K || K.equipos.length < 2) return '';
+    return '<label class="campo no-print" style="max-width:340px;margin:0 0 12px">Equipo con el que trabajas<select id="sel-equipo">' +
+      ['Todos'].concat(K.equipos).map((e) => '<option value="' + esc(e) + '"' + (e === eqActual() ? ' selected' : '') + '>' + esc(e === 'Todos' ? 'Todos (los dos equipos)' : e) + '</option>').join('') + '</select></label>';
+  }
+  function revalidar() { V = SEM && K ? C.validarSemana(K, SEM, { equipo: eqActual() }) : null; }
 
   // Guarda la semana abierta en las hojas Semanas y Dias, y sube el registro de cambios.
   function programarGuardado() {
@@ -112,8 +123,22 @@
     guardando = true; pintarEstado();
     try {
       const id = SEM.id;
+      // Dos coordinadores guardan en el mismo libro: se lee lo más nuevo y solo se reemplaza lo de este equipo.
+      if (porEquipo()) {
+        const fresco = objetosDe(await D.leerTodo());
+        const remota = C.semanaDesdeDias(fresco.dias, fresco.semanas, id);
+        if (remota) {
+          C.ligarSinNomina(K, remota);
+          SEM.filas = C.combinarSemana(SEM, remota.filas, idsAct());
+          const mio = C.estadoDeEquipo(SEM, eqActual());
+          SEM.estados = Object.assign({}, remota.estados || {});
+          K.equipos.forEach((e) => { if (e !== eqActual() && !SEM.estados[e]) SEM.estados[e] = remota.estado || 'borrador'; });
+          C.ponerEstado(K, SEM, eqActual(), mio);
+        }
+        LIB.dias = fresco.dias; LIB.semanas = fresco.semanas;
+      }
       LIB.dias = LIB.dias.filter((r) => C.parseFecha(r.id_semana) !== id).concat(C.diasDesdeSemana(SEM));
-      const meta = { id_semana: id, fecha_inicio: id, estado: SEM.estado || 'borrador', generado_por: SEM.generado_por || '', fecha_generado: SEM.fecha_generado || '', nota: SEM.nota || '' };
+      const meta = { id_semana: id, fecha_inicio: id, estado: SEM.estado || 'borrador', generado_por: SEM.generado_por || '', fecha_generado: SEM.fecha_generado || '', nota: SEM.nota || '', estados: JSON.stringify(SEM.estados || {}) };
       LIB.semanas = LIB.semanas.filter((s) => C.parseFecha(s.id_semana) !== id).concat([meta]).sort((a, b) => (String(a.id_semana) < String(b.id_semana) ? -1 : 1));
       await D.escribirHoja('Semanas', C.aoaDe('Semanas', LIB.semanas));
       await D.escribirHoja('Dias', C.aoaDe('Dias', LIB.dias));
@@ -124,9 +149,11 @@
         LIB.cambios = LIB.cambios.concat(subir);
       }
       sinGuardar = false;
+      revalidar();
     } catch (e) { fallo(e); }
     guardando = false;
     pintarEstado();
+    if (porEquipo() && !sinGuardar) pintar();
   }
   function registrar(nomina, fecha, antes, despues, nota) {
     cambiosPorSubir.push({ id_semana: SEM.id, fecha_hora: ahora(), usuario: usuario(), nomina: nomina || '', fecha: fecha || '', antes: antes || '', despues: despues || '', nota: nota || '' });
@@ -138,7 +165,7 @@
       case 'catalogos': return !HOJAS ? '' : K && K.avisos.length ? 'alerta' : hayCatalogo() ? 'ok' : '';
       case 'generar': return SEM ? 'ok' : '';
       case 'tablero': case 'validacion': return SEM ? (V && V.ok ? 'ok' : 'alerta') : '';
-      case 'exportar': return SEM && SEM.estado !== 'borrador' ? 'ok' : '';
+      case 'exportar': return SEM && estadoAct() !== 'borrador' ? 'ok' : '';
       default: return LIB && LIB.semanas.length ? 'ok' : '';
     }
   }
@@ -290,7 +317,7 @@
     const anterior = C.semanaDesdeDias(LIB.dias, LIB.semanas, C.sumarDias(ini, -7));
     const nov = C.novedadesDeSemana(K, LIB.novedades, ini);
     const nom = (id) => (K.porId.get(id) ? C.nombreCorto(K.porId.get(id)) : id);
-    let h = '<div class="acciones" style="align-items:flex-end">' +
+    let h = selectorEquipo() + '<div class="acciones" style="align-items:flex-end">' +
       '<label class="campo">Cualquier día de la semana<input type="date" id="g-fecha" value="' + ini + '"></label>' +
       '<button class="btn" type="button" data-semana="' + C.inicioSemana(hoyISO()) + '">Esta semana</button>' +
       '<button class="btn" type="button" data-semana="' + C.sumarDias(C.inicioSemana(hoyISO()), 7) + '">La que sigue</button>' +
@@ -308,7 +335,8 @@
       '<li>Orden: bloqueos → festivos → descansos fijos → rotación → huecos de cobertura → horas.</li></ul></div>';
     h += '</div>';
     if (K.avisos.length) h += '<div class="caja-aviso alerta">Hay ' + K.avisos.length + ' aviso(s) en los catálogos. Revísalos en <b>1 · Catálogos</b> antes de generar.</div>';
-    h += '<div class="acciones"><button class="btn pri" type="button" id="btn-generar" data-ini="' + ini + '">⚙️ Generar ' + rangoTxt(ini).toLowerCase() + '</button>' +
+    if (porEquipo()) h += '<div class="caja-aviso info">Vas a generar solo al <b>' + esc(nombreEquipo()) + '</b> (' + idsAct().size + ' personas). La app planea toda la semana para que las coberturas cuadren, pero solo guarda a tu gente; lo que ya guardó el otro equipo se respeta tal cual.</div>';
+    h += '<div class="acciones"><button class="btn pri" type="button" id="btn-generar" data-ini="' + ini + '">⚙️ Generar ' + (porEquipo() ? esc(eqActual()) + ' · ' : '') + rangoTxt(ini).toLowerCase() + '</button>' +
       (existente ? '<button class="btn" type="button" data-abrir="' + ini + '">📋 Abrir el que ya está guardado</button>' : '') + '</div>';
     cuerpo.innerHTML = h;
   }
@@ -323,6 +351,12 @@
     const existente = C.semanaDesdeDias(LIB.dias, LIB.semanas, ini);
     if (existente && !confirm('Ya hay un horario guardado para la semana del ' + C.fechaLarga(ini) + ' (' + existente.estado + '). Se reemplaza con el del Excel. ¿Continuar?')) return;
     SEM = r.semana;
+    if (porEquipo()) {
+      SEM.filas = C.combinarSemana(SEM, existente ? existente.filas : [], idsAct());
+      SEM.estados = Object.assign({}, existente && existente.estados);
+      K.equipos.forEach((e) => { if (!SEM.estados[e]) SEM.estados[e] = existente ? existente.estado : 'borrador'; });
+      C.ponerEstado(K, SEM, eqActual(), 'borrador');
+    }
     SEM.festivos = C.novedadesDeSemana(K, LIB.novedades, ini).festivos.map((f) => f.fecha);
     SEM.generado_por = usuario();
     SEM.fecha_generado = ahora();
@@ -338,18 +372,33 @@
   }
 
   async function generar(ini) {
+    // Lo más nuevo del libro, por si el otro coordinador acaba de guardar su parte.
+    if (porEquipo() && D.modo === 'google') { try { const h = await D.leerTodo(); HOJAS = h; LIB = objetosDe(h); K = C.prepararLibro(LIB); } catch (e) { /* se usa lo que hay */ } }
     const existente = C.semanaDesdeDias(LIB.dias, LIB.semanas, ini);
+    const ids = idsAct();
     if (existente) {
-      const extra = existente.estado !== 'borrador' ? '\n\nOJO: esa semana ya está ' + existente.estado.toUpperCase() + '.' : '';
-      if (!confirm('Ya hay un horario guardado para esta semana. Si lo generas de nuevo se reemplaza, junto con los cambios hechos a mano.' + extra + '\n\n¿Continuar?')) return;
+      C.ligarSinNomina(K, existente);
+      const estadoEq = C.estadoDeEquipo(existente, eqActual());
+      const extra = estadoEq !== 'borrador' ? '\n\nOJO: ya está ' + estadoEq.toUpperCase() + '.' : '';
+      const que = porEquipo() ? 'el horario del ' + nombreEquipo() + ' (lo del otro equipo no se toca)' : 'el horario de toda la semana';
+      if (existente.filas.some((r) => ids.has(r.nomina)) && !confirm('Ya hay un horario guardado para esta semana. Se reemplaza ' + que + ', junto con sus cambios hechos a mano.' + extra + '\n\n¿Continuar?')) return;
     }
     const anterior = C.semanaDesdeDias(LIB.dias, LIB.semanas, C.sumarDias(ini, -7));
-    SEM = C.generarSemana(K, { inicio: ini, anterior, novedades: LIB.novedades });
+    if (anterior) C.ligarSinNomina(K, anterior);
+    const fijas = porEquipo() && existente ? existente.filas.filter((r) => !ids.has(r.nomina)) : [];
+    SEM = C.generarSemana(K, { inicio: ini, anterior, novedades: LIB.novedades, fijas });
+    if (porEquipo()) {
+      // Solo se queda lo de este equipo; lo del otro, como estaba guardado (o nada, si aún no lo hace).
+      SEM.filas = C.combinarSemana(SEM, existente ? existente.filas : [], ids);
+      SEM.estados = Object.assign({}, existente && existente.estados);
+      K.equipos.forEach((e) => { if (!SEM.estados[e]) SEM.estados[e] = existente ? existente.estado : 'borrador'; });
+      C.ponerEstado(K, SEM, eqActual(), 'borrador');
+    }
     SEM.generado_por = usuario();
     SEM.fecha_generado = ahora();
     UI.semana = SEM.id;
     UI.seleccion = [];
-    registrar('', '', '', '', (existente ? 'Volvió a generar' : 'Generó') + ' la semana');
+    registrar('', '', '', '', (existente ? 'Volvió a generar' : 'Generó') + ' la semana' + (porEquipo() ? ' del ' + nombreEquipo() : ''));
     revalidar();
     guardarUI();
     await guardarSemana();
@@ -403,10 +452,11 @@
       SEM.fechas.map((f, i) => '<th>' + C.DIAS[i].nombre.slice(0, 3) + '<small>' + C.fechaCorta(f) + (SEM.festivos.includes(f) ? ' · festivo' : '') + '</small></th>').join('') +
       '<th class="cuenta">Horas</th><th class="cuenta">Desc.</th></tr></thead><tbody>';
     let areaActual = null;
-    C.personasOrdenadas(K).forEach((p) => {
+    const ids = idsAct();
+    C.personasOrdenadas(K).filter((p) => ids.has(p.id)).forEach((p) => {
       if (p.area !== areaActual) {
         areaActual = p.area;
-        const n = K.personas.filter((x) => x.activo && x.area === p.area).length;
+        const n = K.personas.filter((x) => x.activo && x.area === p.area && ids.has(x.id)).length;
         h += '<tr class="area"><td colspan="' + cols + '" style="background:' + colorArea(p) + '">' + esc(p.area || 'SIN ÁREA') + ' · ' + n + '</td></tr>';
       }
       const dias = idx[p.id] || [];
@@ -467,7 +517,7 @@
     if (!hayCatalogo()) { cuerpo.innerHTML = '<h2>3 · Tablero</h2>' + sinLibro(); return; }
     if (!SEM) { cuerpo.innerHTML = '<h2>3 · Tablero</h2>' + sinSemana(); return; }
     revalidar();
-    cuerpo.innerHTML = '<h2>3 · Tablero · ' + rangoTxt(SEM.inicio) + ' <span class="estado-semana ' + esc(SEM.estado) + '">' + esc(SEM.estado) + '</span></h2>' +
+    cuerpo.innerHTML = '<h2>3 · Tablero · ' + rangoTxt(SEM.inicio) + ' <span class="estado-semana ' + esc(estadoAct()) + '">' + esc(estadoAct()) + '</span></h2>' + selectorEquipo() +
       '<p class="ayuda">Toca cualquier celda para cambiarla. La revisión de la derecha se actualiza con cada cambio. Marca la casilla ☑ de quien quieras exportar por separado.</p>' +
       (SEM.notas && SEM.notas.length ? '<div class="caja-aviso info">' + SEM.notas.map(esc).join('<br>') + '</div>' : '') +
       '<div class="tablero-wrap"><div>' + tablaHorario(false) + leyenda() + '</div>' + panelLateral() + '</div>';
@@ -513,9 +563,9 @@
     const r = C.cambiarCelda(SEM, id, i, nuevo);
     if (r.antes === r.despues && !nuevo.nota) { cerrarModal(); return; }
     registrar(id, SEM.fechas[i], r.antes, r.despues, nuevo.nota);
-    if (SEM.estado !== 'borrador') {
-      registrar('', '', SEM.estado, 'borrador', 'Regresó a borrador por un cambio en el tablero');
-      SEM.estado = 'borrador';
+    if (estadoAct() !== 'borrador') {
+      registrar('', '', estadoAct(), 'borrador', 'Regresó a borrador (' + nombreEquipo() + ') por un cambio en el tablero');
+      C.ponerEstado(K, SEM, eqActual(), 'borrador');
       aviso('La semana regresó a borrador por el cambio. Vuelve a autorizarla en "4 · Validación".', true);
     }
     cerrarModal();
@@ -531,7 +581,8 @@
     if (!SEM) { cuerpo.innerHTML = sinSemana(); return; }
     revalidar();
     const rojos = V.criterios.filter((c) => c.estado !== 'ok');
-    let h = '<p><b>' + rangoTxt(SEM.inicio) + '</b> · <span class="estado-semana ' + esc(SEM.estado) + '">' + esc(SEM.estado) + '</span>' + (SEM.generado_por ? ' · generada por ' + esc(SEM.generado_por) + ' el ' + esc(SEM.fecha_generado) : '') + '</p>';
+    let h = selectorEquipo() + '<p><b>' + rangoTxt(SEM.inicio) + '</b> · ' + esc(nombreEquipo()) + ' · <span class="estado-semana ' + esc(estadoAct()) + '">' + esc(estadoAct()) + '</span>' + (SEM.generado_por ? ' · generada por ' + esc(SEM.generado_por) + ' el ' + esc(SEM.fecha_generado) : '') + '</p>' +
+      (porEquipo() ? '<p class="ayuda">Semana completa: <span class="estado-semana ' + esc(SEM.estado) + '">' + esc(SEM.estado) + '</span> · ' + K.equipos.map((e) => esc(e) + ': ' + esc(C.estadoDeEquipo(SEM, e))).join(' · ') + '</p>' : '');
     h += '<div class="caja-aviso ' + (rojos.length ? 'error' : 'ok') + '">' + (rojos.length ? '<b>' + rojos.length + ' de 9 criterios en rojo.</b> Corrígelos en el tablero o autoriza a propósito dejando una nota.' : '✔ <b>Cumple los nueve criterios.</b>') + '</div>';
     h += '<div class="tarjeta">' + V.criterios.map((c) => '<div class="criterio"><span class="semaforo ' + c.estado + '" aria-label="' + (c.estado === 'ok' ? 'bien' : 'con errores') + '"></span><div><b>' + c.n + ' · ' + esc(c.titulo) + '</b>' +
       (c.detalles.length ? '<ul>' + c.detalles.map((d) => '<li>' + esc(d.texto) + '</li>').join('') + '</ul>' : '<div style="color:var(--verde-t)">✔ Bien</div>') + '</div></div>').join('') + '</div>';
@@ -539,14 +590,14 @@
     if (SEM.alertas && SEM.alertas.length) h += '<h3>Avisos del generador</h3><div class="caja-aviso alerta"><ul>' + SEM.alertas.map((a) => '<li>' + esc(a.texto) + '</li>').join('') + '</ul></div>';
     if (SEM.nota) h += '<div class="caja-aviso info"><b>Nota de la semana:</b> ' + esc(SEM.nota) + '</div>';
 
-    h += '<h3>Estado de la semana</h3><div class="acciones" style="align-items:flex-start;flex-direction:column">';
-    if (SEM.estado === 'borrador') {
+    h += '<h3>Estado ' + (porEquipo() ? 'de tu equipo' : 'de la semana') + '</h3><div class="acciones" style="align-items:flex-start;flex-direction:column">';
+    if (estadoAct() === 'borrador') {
       if (rojos.length) {
         h += '<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="au-saltar" style="width:20px;height:20px"> Sé que hay criterios en rojo y quiero autorizar de todos modos</label>' +
           '<label class="campo" style="width:min(600px,100%)">Nota (obligatoria si hay rojos): por qué se autoriza así<input type="text" id="au-nota" placeholder="Por ejemplo: Atlacomulco cierra el sábado por inventario"></label>';
       }
-      h += '<button class="btn pri" type="button" id="btn-autorizar">✅ Autorizar semana</button>';
-    } else if (SEM.estado === 'autorizado') {
+      h += '<button class="btn pri" type="button" id="btn-autorizar">✅ Autorizar ' + (porEquipo() ? esc(eqActual()) : 'semana') + '</button>';
+    } else if (estadoAct() === 'autorizado') {
       h += '<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn pri" type="button" id="btn-cargado">📤 Ya la subí a GIRHA (marcar como cargada)</button><button class="btn" type="button" id="btn-borrador">↩️ Regresar a borrador</button></div>';
     } else {
       h += '<div style="display:flex;gap:8px;flex-wrap:wrap"><span class="caja-aviso ok" style="margin:0">Cargada en GIRHA.</span><button class="btn" type="button" id="btn-borrador">↩️ Regresar a borrador</button></div>';
@@ -556,8 +607,8 @@
   }
 
   function cambiarEstado(nuevo, nota) {
-    registrar('', '', SEM.estado, nuevo, nota || '');
-    SEM.estado = nuevo;
+    registrar('', '', estadoAct(), nuevo, (porEquipo() ? nombreEquipo() + '. ' : '') + (nota || ''));
+    C.ponerEstado(K, SEM, eqActual(), nuevo);
     if (nota) SEM.nota = nota;
     programarGuardado();
     pintar();
@@ -570,7 +621,7 @@
       if (!salta) return aviso('Hay criterios en rojo. Corrígelos o marca la casilla para autorizar de todos modos.', true);
       if (nota.length < 5) return aviso('Escribe en la nota por qué se autoriza con criterios en rojo.', true);
       const rojos = V.criterios.filter((c) => c.estado !== 'ok').map((c) => c.n).join(', ');
-      cambiarEstado('autorizado', 'Autorizada con criterios en rojo (' + rojos + ') por ' + usuario() + ': ' + nota);
+      cambiarEstado('autorizado', 'Autorizada' + (porEquipo() ? ' (' + nombreEquipo() + ')' : '') + ' con criterios en rojo (' + rojos + ') por ' + usuario() + ': ' + nota);
     } else cambiarEstado('autorizado', '');
     aviso('Semana autorizada. Ya puedes exportar en "5 · Exportar".');
   }
@@ -581,39 +632,47 @@
     if (!hayCatalogo()) { cuerpo.innerHTML = sinLibro(); return; }
     if (!SEM) { cuerpo.innerHTML = sinSemana(); return; }
     revalidar();
-    const g = C.filasGirha(K, SEM);
-    const sel = UI.seleccion.filter((id) => K.porId.has(id));
-    let h = '<p><b>' + rangoTxt(SEM.inicio) + '</b> · <span class="estado-semana ' + esc(SEM.estado) + '">' + esc(SEM.estado) + '</span></p>';
-    if (SEM.estado === 'borrador') h += '<div class="caja-aviso alerta">La semana todavía no está autorizada. Puedes exportar, pero autorízala antes de subirla a GIRHA.</div>';
+    const ids = idsAct();
+    const g = C.filasGirha(K, SEM, porEquipo() ? { solo: [...ids] } : null);
+    const sel = UI.seleccion.filter((id) => K.porId.has(id) && ids.has(id));
+    let h = selectorEquipo() + '<p><b>' + rangoTxt(SEM.inicio) + '</b> · ' + esc(nombreEquipo()) + ' · <span class="estado-semana ' + esc(estadoAct()) + '">' + esc(estadoAct()) + '</span></p>';
+    if (estadoAct() === 'borrador') h += '<div class="caja-aviso alerta">' + (porEquipo() ? 'Tu equipo todavía no está autorizado' : 'La semana todavía no está autorizada') + '. Puedes exportar, pero autoriza antes de subir a GIRHA.</div>';
     h += '<div class="tarjetas">';
-    h += '<div class="tarjeta"><h3>A · Carga masiva de GIRHA</h3><p>Excel de 4 columnas, empresa NSD, fecha como texto aaaa-mm-dd y siete filas por persona empezando en jueves.</p>' +
+    h += '<div class="tarjeta"><h3>A · Carga masiva de GIRHA' + (porEquipo() ? ' · ' + esc(eqActual()) : '') + '</h3><p>Excel de 4 columnas, empresa NSD, fecha como texto aaaa-mm-dd y siete filas por persona empezando en jueves.' + (porEquipo() ? ' Solo va la gente de tu equipo (' + ids.size + ' personas).' : '') + '</p>' +
       (g.errores.length ? '<div class="caja-aviso error"><b>No se puede generar todavía:</b><ul>' + g.errores.slice(0, 12).map((e) => '<li>' + esc(e) + '</li>').join('') + '</ul>Corrígelo en el tablero o agrega la clave en la hoja Claves.</div>' : '') +
       (g.excluidos.length ? '<div class="caja-aviso alerta">Sin nómina, no van en el archivo: <b>' + g.excluidos.map(esc).join(', ') + '</b>. Sí salen en el PDF y en WhatsApp.</div>' : '') +
       '<div class="acciones"><button class="btn pri" type="button" id="btn-girha">📥 Descargar carga de GIRHA</button>' +
       '<button class="btn" type="button" id="btn-girha-sel"' + (sel.length ? '' : ' disabled') + '>👤 Solo seleccionadas (' + sel.length + ')</button></div>' +
       (sel.length ? '<p class="ayuda" style="margin:6px 0 0">Seleccionadas: ' + sel.map((id) => esc(C.nombreCorto(K.porId.get(id)))).join(', ') + '</p>' : '<p class="ayuda" style="margin:6px 0 0">Para corregir a una o dos personas, márcalas con ☑ en el tablero.</p>') + '</div>';
-    const confirmada = SEM.estado !== 'borrador';
-    h += '<div class="tarjeta"><h3>B · Rol de cajas</h3><p>Pasa la semana a la app de Rol de Cajas de Ferre Mina, sin descargar ni subir archivos. Todo día que la persona no está en Ferre Mina va como <b>D</b> (descanso, festivo, vacaciones, PTT, comisión o cobertura en otra tienda).</p>' +
+    // Rol de cajas: es de Ferre Mina, así que va con el equipo que tiene esa tienda.
+    const eqCajas = K.equipos.find((e) => C.tiendasEquipo(K, e).has(K.tiendaCajas)) || 'Todos';
+    const conCajas = !porEquipo() || eqActual() === eqCajas;
+    const confirmada = C.estadoDeEquipo(SEM, eqCajas) !== 'borrador';
+    if (conCajas) h += '<div class="tarjeta"><h3>B · Rol de cajas</h3><p>Pasa la semana a la app de Rol de Cajas de Ferre Mina, sin descargar ni subir archivos. Todo día que la persona no está en Ferre Mina va como <b>D</b> (descanso, festivo, vacaciones, PTT, comisión o cobertura en otra tienda).</p>' +
       (confirmada ? '' : '<div class="caja-aviso alerta" style="margin-bottom:8px">Primero autoriza la semana en <b>4 · Validación</b>: el rol de cajas se arma con los horarios ya confirmados.</div>') +
       '<div class="acciones"><button class="btn pri" type="button" id="btn-abrir-cajas"' + (confirmada ? '' : ' disabled') + '>🧾 Armar rol de cajas con esta semana</button>' +
       '<button class="btn" type="button" id="btn-cajas">📥 Descargar archivo</button></div>' +
       '<p class="ayuda" style="margin:6px 0 0">Se abre Rol de Cajas en el paso 3 con la semana ya cargada y los vendedores marcados (sin gerencia ni supervisión). Revisa quién entra a caja y presiona <b>Generar rol</b>.</p></div>';
-    h += '<div class="tarjeta"><h3>C · PDF de una hoja</h3><p>Oficio horizontal, los ' + K.personas.filter((p) => p.activo).length + ' colaboradores agrupados por área con los colores del tablero. En la ventana de impresión elige <b>Guardar como PDF</b> y tamaño <b>Oficio</b>.</p>' +
+    h += '<div class="tarjeta"><h3>C · PDF de una hoja</h3><p>Oficio horizontal, los ' + ids.size + ' colaboradores' + (porEquipo() ? ' de tu equipo' : '') + ', agrupados por área con los colores del tablero. En la ventana de impresión elige <b>Guardar como PDF</b> y tamaño <b>Oficio</b>.</p>' +
       '<div class="acciones"><button class="btn pri" type="button" id="btn-pdf">🖨️ Imprimir / PDF</button></div></div>';
     h += '</div>';
-    h += '<h3>D · Mensajes de WhatsApp por sucursal</h3><div class="tarjetas">' + C.mensajesWhatsApp(K, SEM).map((m, k) =>
+    const tiendasEq = porEquipo() ? new Set([...C.tiendasEquipo(K, eqActual())].map((t) => K.tiendas.get(t).nombre)) : null;
+    h += '<h3>D · Mensajes de WhatsApp por sucursal</h3><div class="tarjetas">' + C.mensajesWhatsApp(K, SEM).filter((m) => !tiendasEq || tiendasEq.has(m.tienda)).map((m, k) =>
       '<div class="tarjeta"><h3>' + esc(m.tienda) + '</h3><textarea class="wa" id="wa-' + k + '" readonly>' + esc(m.texto) + '</textarea><div class="acciones" style="margin-top:8px"><button class="btn" type="button" data-copiar="' + k + '">📋 Copiar</button></div></div>').join('') + '</div>';
     cuerpo.innerHTML = h;
   }
 
   function descargarGirha(solo) {
+    const delEquipo = !solo && porEquipo();
+    if (delEquipo) solo = [...idsAct()];
     const g = C.filasGirha(K, SEM, solo ? { solo } : null);
     if (g.errores.length) return aviso('No se generó el archivo: ' + g.errores[0] + (g.errores.length > 1 ? ' (y ' + (g.errores.length - 1) + ' más)' : ''), true);
     const errB = C.revisarBloques(g.filas);
     if (errB.length) return aviso('No se generó el archivo: ' + errB[0], true);
     if (g.filas.length <= 1) return aviso('No hay nadie con nómina para exportar.');
-    X.descargar(X.cargaMasiva(g.filas, 'Carga GIRHA'), 'girha_' + SEM.id + (solo ? '_seleccion' : '') + '.xlsx');
-    registrar('', '', '', '', 'Descargó la carga de GIRHA' + (solo ? ' (solo ' + solo.length + ' personas)' : ''));
+    const sufijo = delEquipo ? '_' + C.normTexto(eqActual()).toLowerCase().replace(/[^a-z0-9]+/g, '_') : solo ? '_seleccion' : '';
+    X.descargar(X.cargaMasiva(g.filas, 'Carga GIRHA'), 'girha_' + SEM.id + sufijo + '.xlsx');
+    registrar('', '', '', '', 'Descargó la carga de GIRHA' + (delEquipo ? ' del ' + nombreEquipo() : solo ? ' (solo ' + solo.length + ' personas)' : ''));
     programarGuardado();
     aviso('Archivo listo: ' + (g.filas.length - 1) + ' filas.' + (g.excluidos.length ? ' Quedaron fuera por no tener nómina: ' + g.excluidos.join(', ') + '.' : ''), true);
   }
@@ -625,7 +684,8 @@
     return location.pathname.replace(/horarios\/.*$/, '');
   }
   function abrirRolCajas() {
-    if (SEM.estado === 'borrador') return aviso('Primero autoriza la semana en "4 · Validación".', true);
+    const eqCajas = K.equipos.find((e) => C.tiendasEquipo(K, e).has(K.tiendaCajas)) || 'Todos';
+    if (C.estadoDeEquipo(SEM, eqCajas) === 'borrador') return aviso('Primero autoriza la semana de Ferre Mina en "4 · Validación".', true);
     let previo = null;
     try { previo = JSON.parse(localStorage.getItem(CLAVE_CAJAS) || 'null'); } catch (e) { previo = null; }
     if (previo && previo.rol && previo.rol.semana !== SEM.id && !confirm('Rol de Cajas tiene armado el rol de otra semana. Se va a cambiar por la semana del ' + C.fechaLarga(SEM.id) + ' (el historial de horas de caja se conserva). ¿Continuar?')) return;
@@ -647,7 +707,7 @@
   // PDF: una sola hoja oficio horizontal; se mide la tabla y se encoge lo necesario.
   function imprimir() {
     const hoja = $('#hoja-impresion');
-    hoja.innerHTML = '<div class="hoja"><h1 class="titulo">HORARIO SEMANAL · FERRETERÍA Y PINTURA</h1><p class="semana-txt">' + rangoTxt(SEM.inicio) + ' · ' + esc(SEM.estado) + '</p>' + tablaHorario(true) + leyenda() + '</div>';
+    hoja.innerHTML = '<div class="hoja"><h1 class="titulo">HORARIO SEMANAL · ' + (porEquipo() ? esc(eqActual().toUpperCase()) : 'FERRETERÍA Y PINTURA') + '</h1><p class="semana-txt">' + rangoTxt(SEM.inicio) + ' · ' + esc(estadoAct()) + '</p>' + tablaHorario(true) + leyenda() + '</div>';
     const mm = 96 / 25.4;
     const W = (330.2 - 12) * mm, H = (215.9 - 12) * mm;
     hoja.style.display = 'block';
@@ -727,10 +787,10 @@
         case 'btn-descartar': delete UI.editando[UI.hoja]; return pintar();
         case 'btn-generar': return generar(b.dataset.ini);
         case 'btn-autorizar': return autorizar();
-        case 'btn-cargado': cambiarEstado('cargado', SEM.nota); return aviso('Semana marcada como cargada en GIRHA.');
-        case 'btn-borrador': if (confirm('¿Regresar la semana a borrador?')) cambiarEstado('borrador', SEM.nota); return;
+        case 'btn-cargado': cambiarEstado('cargado', ''); return aviso((porEquipo() ? 'Tu equipo quedó marcado' : 'Semana marcada') + ' como cargada en GIRHA.');
+        case 'btn-borrador': if (confirm('¿Regresar ' + (porEquipo() ? 'tu equipo' : 'la semana') + ' a borrador?')) cambiarEstado('borrador', ''); return;
         case 'btn-girha': return descargarGirha(null);
-        case 'btn-girha-sel': return descargarGirha(UI.seleccion.filter((id) => K.porId.has(id)));
+        case 'btn-girha-sel': return descargarGirha(UI.seleccion.filter((id) => K.porId.has(id) && idsAct().has(id)));
         case 'btn-cajas': return descargarCajas();
         case 'btn-abrir-cajas': return abrirRolCajas();
         case 'btn-actualizar': if (sinGuardar || guardando) await guardarSemana(); return location.reload();
@@ -743,6 +803,7 @@
   document.addEventListener('change', async (e) => {
     const el = e.target;
     if (el.id === 'g-fecha') { UI.pedida = el.value; guardarUI(); return pintar(); }
+    if (el.id === 'sel-equipo') { UI.equipo = el.value; UI.seleccion = []; guardarUI(); revalidar(); return pintar(); }
     if (el.id === 'in-visual' && el.files[0]) {
       try { await cargarVisual(el.files[0]); } catch (err) { fallo(err); }
       el.value = '';
